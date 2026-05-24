@@ -1,0 +1,10 @@
+{
+  "id": "weather",
+  "name": "Weather Plugin",
+  "version": "1.0.0",
+  "description": "Get current weather information for any location",
+  "author": "JARVIX",
+  "commands": ["weather"],
+  "ui_panels": [],
+  "enabled": true
+}
