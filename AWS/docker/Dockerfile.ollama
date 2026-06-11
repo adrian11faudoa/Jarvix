@@ -1,0 +1,23 @@
+# ══════════════════════════════════════════════
+# JARVIX — Ollama GPU Sidecar
+# Runs on EC2 G-series (NVIDIA CUDA) instances
+# ══════════════════════════════════════════════
+
+FROM ollama/ollama:latest
+
+# Pre-pull models at build time (optional — large image but fast cold start)
+# Comment out models you don't need to reduce image size
+
+# Switch to non-interactive shell
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+# Copy model pull script
+COPY docker/pull_models.sh /pull_models.sh
+RUN chmod +x /pull_models.sh
+
+# Expose Ollama API
+EXPOSE 11434
+
+# Run Ollama server
+ENTRYPOINT ["/bin/ollama"]
+CMD ["serve"]

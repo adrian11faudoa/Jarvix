@@ -1,0 +1,47 @@
+# JARVIX .dockerignore
+**/__pycache__/
+**/*.pyc
+**/*.pyo
+.git/
+.github/
+.gitignore
+*.md
+venv/
+.venv/
+env/
+dist/
+build/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Large data directories
+data/memory/chroma/
+data/models/
+data/documents/
+data/screenshots/
+data/logs/
+
+# Windows scripts (not needed in container)
+scripts/install_windows.bat
+scripts/setup.ps1
+scripts/build_exe.py
+
+# Test files
+tests/
+*.test.*
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Node (if any frontend build tools added)
+node_modules/

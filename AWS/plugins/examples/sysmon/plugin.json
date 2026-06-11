@@ -1,0 +1,9 @@
+{
+  "id": "sysmon",
+  "name": "System Monitor",
+  "version": "1.0.0",
+  "description": "Real-time CPU, RAM, disk, and process monitoring",
+  "author": "JARVIX",
+  "commands": ["sysinfo", "processes", "disk"],
+  "enabled": true
+}

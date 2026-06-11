@@ -1,0 +1,252 @@
+version: "3.9"
+
+# ══════════════════════════════════════════════
+# JARVIX — Docker Compose
+# Local dev + AWS-equivalent stack
+#
+# Usage:
+#   docker compose up              # full stack
+#   docker compose up jarvix       # app only (use external Ollama)
+#   docker compose --profile gpu up  # with GPU Ollama
+# ══════════════════════════════════════════════
+
+x-jarvix-env: &jarvix-env
+  HOST: "0.0.0.0"
+  PORT: "8765"
+  DEBUG: "false"
+  # Ollama — points to sidecar in compose, overridden in AWS to EC2 private IP
+  OLLAMA_BASE_URL: "http://ollama:11434"
+  OLLAMA_DEFAULT_MODEL: "${OLLAMA_DEFAULT_MODEL:-llama3}"
+  # Database — PostgreSQL in AWS, SQLite locally
+  DATABASE_URL: "postgresql+asyncpg://${POSTGRES_USER:-jarvix}:${POSTGRES_PASSWORD:-jarvix_dev_pw}@postgres:5432/${POSTGRES_DB:-jarvix}"
+  # S3 / Object storage (MinIO locally, S3 in AWS)
+  S3_ENDPOINT_URL: "http://minio:9000"
+  S3_BUCKET_DOCUMENTS: "jarvix-documents"
+  S3_BUCKET_SCREENSHOTS: "jarvix-screenshots"
+  S3_BUCKET_MODELS: "jarvix-models"
+  AWS_ACCESS_KEY_ID: "minioadmin"
+  AWS_SECRET_ACCESS_KEY: "minioadmin"
+  AWS_DEFAULT_REGION: "us-east-1"
+  # Redis cache
+  REDIS_URL: "redis://redis:6379/0"
+  # ChromaDB remote
+  CHROMA_HOST: "chromadb"
+  CHROMA_PORT: "8000"
+  # Voice (server-side STT/TTS)
+  WHISPER_MODEL: "${WHISPER_MODEL:-base}"
+  WHISPER_DEVICE: "cpu"
+  TTS_ENGINE: "piper"
+  # Security
+  SECRET_KEY: "${SECRET_KEY:-dev_secret_change_in_production}"
+  ENVIRONMENT: "${ENVIRONMENT:-development}"
+
+services:
+
+  # ── JARVIX Backend ────────────────────────────
+  jarvix:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: jarvix:latest
+    container_name: jarvix_app
+    restart: unless-stopped
+    ports:
+      - "8765:8765"
+    environment:
+      <<: *jarvix-env
+    volumes:
+      # Dev: mount source for hot reload
+      - ../backend:/app/backend:ro
+      - ../frontend:/app/frontend:ro
+      - ../plugins:/app/plugins
+      - ../agents:/app/agents
+      - jarvix-data:/app/data
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      chromadb:
+        condition: service_started
+      minio:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8765/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    networks:
+      - jarvix-net
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.jarvix.rule=Host(`jarvix.localhost`)"
+
+  # ── Ollama CPU (default) ──────────────────────
+  ollama:
+    image: ollama/ollama:latest
+    container_name: jarvix_ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-models:/root/.ollama
+    environment:
+      OLLAMA_KEEP_ALIVE: "24h"
+      OLLAMA_NUM_PARALLEL: "2"
+    networks:
+      - jarvix-net
+    profiles: ["", "cpu"]
+
+  # ── Ollama GPU (NVIDIA) ───────────────────────
+  ollama-gpu:
+    image: ollama/ollama:latest
+    container_name: jarvix_ollama_gpu
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-models:/root/.ollama
+    environment:
+      OLLAMA_KEEP_ALIVE: "24h"
+      OLLAMA_NUM_PARALLEL: "4"
+      NVIDIA_VISIBLE_DEVICES: all
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    networks:
+      - jarvix-net
+    profiles: ["gpu"]
+
+  # ── PostgreSQL ────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: jarvix_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: "${POSTGRES_USER:-jarvix}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-jarvix_dev_pw}"
+      POSTGRES_DB: "${POSTGRES_DB:-jarvix}"
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-jarvix}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - jarvix-net
+
+  # ── Redis ─────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: jarvix_redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --maxmemory 512mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis-data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - jarvix-net
+
+  # ── ChromaDB ──────────────────────────────────
+  chromadb:
+    image: chromadb/chroma:latest
+    container_name: jarvix_chromadb
+    restart: unless-stopped
+    environment:
+      CHROMA_SERVER_AUTH_CREDENTIALS_PROVIDER: "chromadb.auth.token.TokenConfigServerAuthCredentialsProvider"
+      CHROMA_SERVER_AUTH_TOKEN_TRANSPORT_HEADER: "AUTHORIZATION"
+      ANONYMIZED_TELEMETRY: "false"
+      ALLOW_RESET: "true"
+    volumes:
+      - chroma-data:/chroma/chroma
+    ports:
+      - "8000:8000"
+    networks:
+      - jarvix-net
+
+  # ── MinIO (S3-compatible for local dev) ───────
+  minio:
+    image: minio/minio:latest
+    container_name: jarvix_minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: "minioadmin"
+      MINIO_ROOT_PASSWORD: "minioadmin"
+    volumes:
+      - minio-data:/data
+    ports:
+      - "9000:9000"
+      - "9001:9001"  # MinIO console
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - jarvix-net
+
+  # ── MinIO bucket init ─────────────────────────
+  minio-init:
+    image: minio/mc:latest
+    container_name: jarvix_minio_init
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 minioadmin minioadmin;
+      mc mb --ignore-existing local/jarvix-documents;
+      mc mb --ignore-existing local/jarvix-screenshots;
+      mc mb --ignore-existing local/jarvix-models;
+      mc anonymous set download local/jarvix-models;
+      echo 'MinIO buckets ready';
+      "
+    networks:
+      - jarvix-net
+
+  # ── Nginx reverse proxy ───────────────────────
+  nginx:
+    image: nginx:alpine
+    container_name: jarvix_nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ../nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ../nginx/ssl:/etc/nginx/ssl:ro
+      - ../frontend:/usr/share/nginx/html:ro
+    depends_on:
+      - jarvix
+    networks:
+      - jarvix-net
+    profiles: ["prod", "nginx"]
+
+volumes:
+  jarvix-data:
+  ollama-models:
+  postgres-data:
+  redis-data:
+  chroma-data:
+  minio-data:
+
+networks:
+  jarvix-net:
+    driver: bridge
