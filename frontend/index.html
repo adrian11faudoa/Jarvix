@@ -1616,7 +1616,17 @@ How may I assist you today?</div>
 <div id="toast-container"></div>
 
 <script>
-const API = 'http://localhost:8765/api/v1';
+const API = (() => {
+  // Same-origin relative path — works behind CloudFront/ALB in AWS and
+  // behind the FastAPI static mount locally (both serve API + frontend
+  // from the same host:port).
+  if (window.location.protocol === 'file:') {
+    // Opened directly as a local file (no server) — fall back to the
+    // default local dev backend address.
+    return 'http://localhost:8765/api/v1';
+  }
+  return '/api/v1';
+})();
 let currentConvId = null;
 let currentMode = 'assistant';
 let currentModel = null;
@@ -2289,12 +2299,17 @@ async function reloadPlugin(id) {
 
 async function checkOllamaStatus() {
   try {
-    const r = await fetch('http://localhost:11434/api/tags', {signal: AbortSignal.timeout(3000)});
+    // Route through our backend (which has network access to Ollama,
+    // whether it's localhost on this PC or a private EC2 instance in AWS)
+    // rather than hitting Ollama directly from the browser.
+    const r = await fetch(`${API}/models/`, {signal: AbortSignal.timeout(5000)});
     const dot = document.getElementById('ollama-dot');
     const status = document.getElementById('ollama-status');
     if (r.ok) {
-      dot.className = 'status-dot online';
-      status.textContent = 'OLLAMA ✓';
+      const data = await r.json();
+      const connected = Array.isArray(data.models);
+      dot.className = connected ? 'status-dot online' : 'status-dot offline';
+      status.textContent = connected ? 'OLLAMA ✓' : 'OLLAMA ✗';
     } else {
       dot.className = 'status-dot offline';
       status.textContent = 'OLLAMA ✗';
